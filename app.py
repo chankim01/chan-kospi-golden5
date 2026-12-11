@@ -35,7 +35,7 @@ PERIODS = {"1개월": 22, "6개월": 126, "1년": 250, "2년": 500, "5년": 1250
 
 
 MARKETS = {"코스피": ("KOSPI",), "코스닥": ("KOSDAQ",), "코스피+코스닥": ("KOSPI", "KOSDAQ")}
-CAPS = {"5조 이상": 5e12, "10조 이상": 10e12, "20조 이상": 20e12, "30조 이상": 30e12, "50조 이상": 50e12}
+CAPS = {"1조 이상": 1e12, "5조 이상": 5e12, "10조 이상": 10e12, "20조 이상": 20e12, "30조 이상": 30e12, "50조 이상": 50e12}
 
 
 @st.cache_data(ttl=90, show_spinner=False)
@@ -98,7 +98,7 @@ st.caption("거래대금 100억↑ · 거래량 10만주↑ · 5일선이 20·60
 
 f1, f2 = st.columns([1, 1])
 market_choice = f1.radio("시장", list(MARKETS), index=0, horizontal=True)
-cap_choice = f2.selectbox("시가총액 기준", list(CAPS), index=2)
+cap_choice = f2.selectbox("시가총액 기준", list(CAPS), index=0)
 
 c1, c2 = st.columns([1, 1], vertical_alignment="center")
 if c1.button("🔄 지금 시장 다시 읽기", width="stretch"):
