@@ -108,18 +108,18 @@ class KrxSource:
     def latest_date(self):
         return self.s.get_nearest_business_day_in_a_week()
 
-    def snapshot(self, date):
-        cap = self.s.get_market_cap_by_ticker(date, market="KOSPI")
+    def snapshot(self, date, market="KOSPI"):
+        cap = self.s.get_market_cap_by_ticker(date, market=market)
         if cap is None or cap.empty or cap["시가총액"].sum() == 0:
             raise RuntimeError("KRX 시가총액 데이터가 비어 있음")
         cap = cap.rename(columns={"종가": "close", "시가총액": "marcap", "거래량": "volume", "거래대금": "amount"})
         cap.index.name = "code"
-        big = cap[cap["marcap"] >= MIN_MARKET_CAP * 0.5].copy()   # 이름 조회를 줄이기 위해 미리 축소
+        big = cap[cap["marcap"] >= 1e12].copy()   # 이름 조회를 줄이기 위해 1조 미만은 미리 제외
         big["name"] = [self.s.get_market_ticker_name(c) for c in big.index]
         return big[["name", "close", "marcap", "volume", "amount"]]
 
-    def fundamentals(self, date):
-        f = self.s.get_market_fundamental_by_ticker(date, market="KOSPI")
+    def fundamentals(self, date, market="KOSPI"):
+        f = self.s.get_market_fundamental_by_ticker(date, market=market)
         f.index.name = "code"
         return f[["BPS", "PER", "PBR", "EPS", "DIV"]]
 
@@ -139,25 +139,26 @@ class NaverSource:
     def latest_date(self):
         return dt.date.today().strftime("%Y%m%d")
 
-    def snapshot(self, date):
+    def snapshot(self, date, market="KOSPI"):
         errors = []
-        for fn in (self._snapshot_mobile, self._snapshot_html):
+        for fn in (lambda: self._snapshot_mobile(market), lambda: self._snapshot_html(market)):
             try:
                 out = fn()
                 out = out.dropna(subset=["close", "marcap"])
-                if len(out) >= 10 and out["marcap"].max() > 1e14:   # 정상 데이터 확인
-                    self._per = out.get("PER", pd.Series(dtype=float))
+                if len(out) >= 10 and out["marcap"].max() > 1e12:   # 정상 데이터 확인
+                    per = out["PER"] if "PER" in out.columns else pd.Series(dtype=float)
+                    self._per = pd.concat([getattr(self, "_per", pd.Series(dtype=float)), per])
                     return out[["name", "close", "marcap", "volume", "amount"]]
                 errors.append(f"{fn.__name__}: 데이터 형식이 예상과 다름({len(out)}행)")
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{fn.__name__}: {e}")
         raise RuntimeError(" / ".join(errors) + f"  (진단 파일: {DEBUG_DIR})")
 
-    def _snapshot_mobile(self):
+    def _snapshot_mobile(self, market="KOSPI"):
         """네이버 모바일 증권 시가총액 순위 (JSON)."""
         rows = []
-        for page in (1, 2):
-            url = f"https://m.stock.naver.com/api/stocks/marketValue/KOSPI?page={page}&pageSize=60"
+        for page in (1, 2, 3):
+            url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=60"
             r = requests.get(url, headers=UA, timeout=10)
             try:
                 data = r.json()
@@ -184,11 +185,12 @@ class NaverSource:
             raise RuntimeError("파싱된 종목 없음")
         return pd.DataFrame(rows).drop_duplicates("code").set_index("code")
 
-    def _snapshot_html(self):
+    def _snapshot_html(self, market="KOSPI"):
         """finance.naver.com 시가총액 페이지를 직접 해석 (표 읽기 라이브러리 없이)."""
         rows = []
-        for page in (1, 2):
-            url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok=0&page={page}"
+        sosok = 0 if market == "KOSPI" else 1
+        for page in (1, 2, 3):
+            url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
             r = requests.get(url, headers=UA, timeout=10)
             r.encoding = "euc-kr"
             html = r.text
@@ -216,8 +218,9 @@ class NaverSource:
             raise RuntimeError("파싱된 종목 없음")
         return pd.DataFrame(rows).drop_duplicates("code").set_index("code")
 
-    def fundamentals(self, date):
+    def fundamentals(self, date, market="KOSPI"):
         f = pd.DataFrame({"PER": getattr(self, "_per", pd.Series(dtype=float))})
+        f = f[~f.index.duplicated()]
         for c in ["BPS", "PBR", "EPS", "DIV"]:
             f[c] = np.nan
         return f
@@ -326,21 +329,21 @@ class Data:
                 today -= pd.Timedelta(days=1)
             self.date = today.strftime("%Y%m%d")
 
-    def snapshot(self):
-        order = [("네이버 증권(실시간)", lambda: self.naver.snapshot(self.date))]
+    def snapshot(self, market="KOSPI"):
+        order = [("네이버 증권(실시간)", lambda: self.naver.snapshot(self.date, market))]
         if self.krx:
-            krx = ("한국거래소(KRX)", lambda: self.krx.snapshot(self.date))
+            krx = ("한국거래소(KRX)", lambda: self.krx.snapshot(self.date, market))
             order = order + [krx] if self.live else [krx] + order
         return _try(order, "시세 데이터를")
 
-    def fundamentals(self):
+    def fundamentals(self, market="KOSPI"):
         funcs = []
         if self.krx:
             d = pd.Timestamp(self.date)
             for back in range(0, 6):     # 장중엔 당일 값이 비어 있어 직전 거래일로
                 ds = (d - pd.Timedelta(days=back)).strftime("%Y%m%d")
-                funcs.append((f"KRX {ds}", lambda ds=ds: self.krx.fundamentals(ds).replace(0, np.nan).dropna(how="all")))
-        funcs.append(("네이버", lambda: self.naver.fundamentals(self.date)))
+                funcs.append((f"KRX {ds}", lambda ds=ds: self.krx.fundamentals(ds, market).replace(0, np.nan).dropna(how="all")))
+        funcs.append(("네이버", lambda: self.naver.fundamentals(self.date, market)))
         try:
             return _try(funcs, "투자지표를")[1]
         except Exception:  # noqa: BLE001
@@ -484,14 +487,26 @@ def verdict(a, f):
 
 
 # ═════════════════════════════ 메인 스캔 ═════════════════════════════
-def scan(progress=None, with_news=True, data=None):
+MARKET_LABEL = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
+
+
+def scan(progress=None, with_news=True, data=None, markets=("KOSPI",), min_cap=20e12):
     t0 = time.time()
     data = data or Data()
-    src_label, snap = data.snapshot()
+    markets = tuple(markets)
+    parts, src_label = [], ""
+    for m in markets:
+        src_label, snap_m = data.snapshot(m)
+        snap_m = snap_m.copy()
+        snap_m["market"] = m
+        parts.append(snap_m)
+    snap = pd.concat(parts)
+    snap = snap[~snap.index.duplicated()]
     date = data.date
-    big = snap[snap["marcap"] >= MIN_MARKET_CAP]
+    big = snap[snap["marcap"] >= min_cap]
     pool = big[(big["amount"] >= MIN_TRADE_VALUE) & (big["volume"] >= MIN_VOLUME)]
-    fund = data.fundamentals()
+    fund = pd.concat([data.fundamentals(m) for m in markets])
+    fund = fund[~fund.index.duplicated()]
     start = (pd.Timestamp(date) - pd.Timedelta(days=HISTORY_DAYS)).strftime("%Y%m%d")
     rows, hists, hist_errors = [], {}, []
     for i, (code, r) in enumerate(pool.iterrows()):
@@ -516,7 +531,7 @@ def scan(progress=None, with_news=True, data=None):
             except Exception:  # noqa: BLE001
                 pass
         v, pros, cons = verdict(a, f)
-        rows.append({"code": code, "name": r["name"], "sector": sec or "기타", "close": r["close"],
+        rows.append({"code": code, "name": r["name"], "sector": sec or "기타", "market": MARKET_LABEL.get(r["market"], r["market"]), "close": r["close"],
                      "marcap": r["marcap"], "volume": r["volume"], "amount": r["amount"],
                      "PER": f.get("PER", np.nan), "PBR": f.get("PBR", np.nan), "EPS": f.get("EPS", np.nan),
                      "BPS": f.get("BPS", np.nan), "DIV": f.get("DIV", np.nan),
@@ -534,6 +549,7 @@ def scan(progress=None, with_news=True, data=None):
     elif not top.empty:
         top["news"] = [[] for _ in range(len(top))]
     return {"source": src_label, "live": data.live, "date": date, "run_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "market_label": " + ".join(MARKET_LABEL.get(m, m) for m in markets), "min_cap": min_cap,
             "n_all": len(snap), "n_big": len(big), "n_pool": len(pool), "n_core": int(df["core"].sum()) if not df.empty else 0,
             "top": top, "all": df, "hists": {c: hists[c] for c in top["code"]} if not top.empty else {},
             "elapsed": time.time() - t0}
@@ -541,11 +557,11 @@ def scan(progress=None, with_news=True, data=None):
 
 def claude_prompt(res):
     """채팅창에 붙여넣을 상담용 요약문."""
-    L = [f"아래는 {res['date']} 코스피 스크리너 결과입니다 (데이터: {res['source']}, 실행 {res['run_at']}).",
-         "조건: 시총 20조↑, 거래대금 100억↑, 거래량 10만주↑, 5일선이 20·60일선 상향 돌파, 거래량 완만 증가.",
+    L = [f"아래는 {res['date']} {res.get('market_label', '코스피')} 스크리너 결과입니다 (데이터: {res['source']}, 실행 {res['run_at']}).",
+         f"조건: 시총 {res.get('min_cap', 20e12)/1e12:.0f}조↑, 거래대금 100억↑, 거래량 10만주↑, 5일선이 20·60일선 상향 돌파, 거래량 완만 증가.",
          "각 종목에 대해 지금 매수·관망·매도 중 무엇이 나을지, 근거와 위험요인을 함께 자세히 의견 주세요.", ""]
     for i, r in enumerate(res["top"].itertuples(), 1):
-        L.append(f"[{i}] {r.name}({r.code}) / {r.sector} / 규칙 판정: {r.verdict}")
+        L.append(f"[{i}] {r.name}({r.code}) / {r.market} / {r.sector} / 규칙 판정: {r.verdict}")
         L.append(f"  현재가 {r.close:,.0f}원, 시총 {r.marcap/1e12:,.1f}조, 거래대금 {r.amount/1e8:,.0f}억, "
                  f"거래량 20일평균 대비 {r.vol_ratio:.1f}배, 20일 이격도 {r.disparity:+.1f}%, RSI {fmt(r.rsi,0)}")
         L.append(f"  PER {fmt(r.PER)} / PBR {fmt(r.PBR)} / EPS {fmt(r.EPS,0)} / BPS {fmt(r.BPS,0)} / 배당 {fmt(r.DIV)}%")
