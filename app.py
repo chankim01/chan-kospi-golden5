@@ -34,10 +34,14 @@ h1{font-size:1.45rem!important;letter-spacing:-.02em;padding:0!important}
 PERIODS = {"1개월": 22, "6개월": 126, "1년": 250, "2년": 500, "5년": 1250}
 
 
+MARKETS = {"코스피": ("KOSPI",), "코스닥": ("KOSDAQ",), "코스피+코스닥": ("KOSPI", "KOSDAQ")}
+CAPS = {"5조 이상": 5e12, "10조 이상": 10e12, "20조 이상": 20e12, "30조 이상": 30e12, "50조 이상": 50e12}
+
+
 @st.cache_data(ttl=90, show_spinner=False)
-def run_scan(_stamp):
+def run_scan(_stamp, markets, min_cap):
     bar = st.progress(0.0, "한국거래소·네이버 증권에서 실제 시세를 읽는 중…")
-    res = E.scan(progress=lambda p, m: bar.progress(min(p, 1.0), m))
+    res = E.scan(progress=lambda p, m: bar.progress(min(p, 1.0), m), markets=markets, min_cap=min_cap)
     bar.empty()
     return res
 
@@ -90,7 +94,11 @@ def period_picker(key):
 
 # ───────────────────────── 화면 ─────────────────────────
 st.title("오늘의 코스피 골든크로스 5")
-st.caption("시총 20조↑ · 거래대금 100억↑ · 거래량 10만주↑ · 5일선이 20·60일선 상향 돌파 · 거래량 완만 증가")
+st.caption("거래대금 100억↑ · 거래량 10만주↑ · 5일선이 20·60일선 상향 돌파 · 거래량 완만 증가")
+
+f1, f2 = st.columns([1, 1])
+market_choice = f1.radio("시장", list(MARKETS), index=0, horizontal=True)
+cap_choice = f2.selectbox("시가총액 기준", list(CAPS), index=2)
 
 c1, c2 = st.columns([1, 1], vertical_alignment="center")
 if c1.button("🔄 지금 시장 다시 읽기", width="stretch"):
@@ -99,7 +107,7 @@ auto = c2.toggle("장중 2분마다 자동 갱신", value=False)
 st.session_state.setdefault("stamp", time.time())
 
 try:
-    res = run_scan(st.session_state["stamp"])
+    res = run_scan(st.session_state["stamp"], MARKETS[market_choice], CAPS[cap_choice])
 except Exception as e:  # noqa: BLE001
     st.error(f"실제 시장 데이터를 가져오지 못했습니다.\n\n{e}")
     st.stop()
@@ -113,8 +121,8 @@ if auto and res["live"] and hasattr(st, "fragment"):
     _auto()
 
 state = "🟢 장중 실시간" if res["live"] else "⚪ 장 마감 기준"
-st.markdown(f"<div class='small'>{state} · 데이터 {res['source']} · 기준일 {res['date']} · 실행 {res['run_at']}<br>"
-            f"시총 20조↑ {res['n_big']}종목 → 거래 기준 통과 {res['n_pool']}종목 → 모든 조건 충족 {res['n_core']}종목</div>",
+st.markdown(f"<div class='small'>{state} · {res['market_label']} · 데이터 {res['source']} · 기준일 {res['date']} · 실행 {res['run_at']}<br>"
+            f"시총 {cap_choice} {res['n_big']}종목 → 거래 기준 통과 {res['n_pool']}종목 → 모든 조건 충족 {res['n_core']}종목</div>",
             unsafe_allow_html=True)
 
 top = res["top"]
@@ -169,9 +177,9 @@ with st.expander("💬 Claude와 자세히 상의하기 (복사해서 채팅에 
 with st.expander("📋 1차 통과 종목 전체 보기"):
     a = res["all"]
     if not a.empty:
-        show = a[["name", "sector", "verdict", "score", "core", "close", "amount", "vol_ratio", "PER", "PBR"]].copy()
+        show = a[["name", "market", "sector", "verdict", "score", "core", "close", "amount", "vol_ratio", "PER", "PBR"]].copy()
         show["amount"] = (show["amount"] / 1e8).round(0)
-        show.columns = ["종목", "섹터", "판정", "점수", "조건충족", "현재가", "거래대금(억)", "거래량배수", "PER", "PBR"]
+        show.columns = ["종목", "시장", "섹터", "판정", "점수", "조건충족", "현재가", "거래대금(억)", "거래량배수", "PER", "PBR"]
         st.dataframe(show, hide_index=True, width="stretch")
 
 st.caption("규칙에 따른 참고 정보이며 투자 권유가 아닙니다. 매매 판단과 책임은 본인에게 있습니다. "
