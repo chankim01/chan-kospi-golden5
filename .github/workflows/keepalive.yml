@@ -1,0 +1,14 @@
+name: keep-alive
+
+# 3시간마다 앱 주소를 한 번 호출해서 앱이 오래 쉬지 않도록 합니다.
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 앱 주소 호출
+        run: curl -s -o /dev/null -w "%{http_code}\n" -m 60 https://chan-kospi-golden5.streamlit.app/
