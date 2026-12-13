@@ -21,6 +21,9 @@ import requests
 MIN_MARKET_CAP = 20e12      # 시가총액 20조 원
 MIN_TRADE_VALUE = 100e8     # 거래대금 100억 원
 MIN_VOLUME = 100_000        # 거래량 10만 주
+# ETF·ETN 제외 규칙 (종목명 기준). 브랜드명 뒤에 공백이 있는 경우만 잡아서 'HK이노엔' 같은 일반 종목은 살립니다.
+ETF_NAME_RE = re.compile(r"^(KODEX|TIGER|ACE|KBSTAR|ARIRANG|HANARO|SOL|RISE|KOSEF|TIMEFOLIO|WOORI|KIWOOM|PLUS|HK)\s"
+                         r"|인버스|레버리지|ETN", re.IGNORECASE)
 CROSS_LOOKBACK = 5          # 최근 며칠 안의 상향 돌파를 인정할지
 SPIKE_RATIO = 3.0           # 20일 평균 대비 이 배수 이상이면 '폭증'
 TOP_N = 5
@@ -172,6 +175,8 @@ class NaverSource:
             for it in items:
                 code = pick(it, "itemCode", "reutersCode", "code")
                 if not code or not re.fullmatch(r"\d{6}", str(code)[:6]):
+                    continue
+                if str(pick(it, "stockEndType", "stockType") or "").lower() == "etf":   # 네이버가 ETF로 표시한 경우 제외
                     continue
                 close = num(pick(it, "closePrice", "nowVal", "currentPrice"))
                 vol = num(pick(it, "accumulatedTradingVolume", "tradingVolume", "volume"))
@@ -502,6 +507,7 @@ def scan(progress=None, with_news=True, data=None, markets=("KOSPI",), min_cap=2
         parts.append(snap_m)
     snap = pd.concat(parts)
     snap = snap[~snap.index.duplicated()]
+    snap = snap[~snap["name"].astype(str).str.contains(ETF_NAME_RE)]   # ETF·ETN 제외
     date = data.date
     big = snap[snap["marcap"] >= min_cap]
     pool = big[(big["amount"] >= MIN_TRADE_VALUE) & (big["volume"] >= MIN_VOLUME)]
