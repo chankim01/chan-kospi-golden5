@@ -35,7 +35,7 @@ PERIODS = {"1개월": 22, "6개월": 126, "1년": 250, "2년": 500, "5년": 1250
 
 
 MARKETS = {"코스피": ("KOSPI",), "코스닥": ("KOSDAQ",), "코스피+코스닥": ("KOSPI", "KOSDAQ")}
-CAPS = {"1조 이상": 1e12, "5조 이상": 5e12, "10조 이상": 10e12, "20조 이상": 20e12, "30조 이상": 30e12, "50조 이상": 50e12}
+CAPS = {"1조 이상": 1e12, "2조 이상": 2e12, "5조 이상": 5e12, "10조 이상": 10e12, "20조 이상": 20e12, "50조 이상": 50e12}
 
 
 @st.cache_data(ttl=90, show_spinner=False)
@@ -98,27 +98,22 @@ st.caption("거래대금 100억↑ · 거래량 10만주↑ · 5일선이 20·60
 
 f1, f2 = st.columns([1, 1])
 market_choice = f1.radio("시장", list(MARKETS), index=0, horizontal=True)
-cap_choice = f2.selectbox("시가총액 기준", list(CAPS), index=0)
+cap_choice = f2.selectbox("시가총액 기준", list(CAPS), index=3)
 
-c1, c2 = st.columns([1, 1], vertical_alignment="center")
-if c1.button("🔄 지금 시장 다시 읽기", width="stretch"):
+if st.button("🔍 분석 시작", type="primary", width="stretch"):
+    st.session_state["go"] = True
     st.session_state["stamp"] = time.time()
-auto = c2.toggle("장중 2분마다 자동 갱신", value=False)
-st.session_state.setdefault("stamp", time.time())
+
+# 버튼을 누르기 전에는 분석하지 않습니다 (서버 부담을 줄여 잠들거나 멈추는 것을 막기 위해)
+if not st.session_state.get("go"):
+    st.info("👆 '분석 시작'을 누르면 지금 시세로 분석합니다. 시장이나 기준을 바꾼 뒤에도 다시 눌러 주세요.")
+    st.stop()
 
 try:
     res = run_scan(st.session_state["stamp"], MARKETS[market_choice], CAPS[cap_choice])
 except Exception as e:  # noqa: BLE001
     st.error(f"실제 시장 데이터를 가져오지 못했습니다.\n\n{e}")
     st.stop()
-
-if auto and res["live"] and hasattr(st, "fragment"):
-    @st.fragment(run_every="120s")
-    def _auto():
-        if time.time() - st.session_state["stamp"] > 110:
-            st.session_state["stamp"] = time.time()
-            st.rerun()
-    _auto()
 
 state = "🟢 장중 실시간" if res["live"] else "⚪ 장 마감 기준"
 st.markdown(f"<div class='small'>{state} · {res['market_label']} · 데이터 {res['source']} · 기준일 {res['date']} · 실행 {res['run_at']}<br>"
